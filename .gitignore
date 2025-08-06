@@ -100,3 +100,5 @@ GeneratedPluginRegistrant.*
 /.vscode/**
 !/.vscode/
 !/.vscode/launch.json
+
+!/**/resources/base/profile/
