@@ -12,6 +12,7 @@ dependencies:
   audio_session:
     git:
       url: "https://gitcode.com/openharmony-sig/flutter_audio_session.git"
+      ref: "br_v0.2.2_ohos"
   audioplayers:
     git:
       url: "https://gitcode.com/openharmony-sig/flutter_audioplayers.git"
