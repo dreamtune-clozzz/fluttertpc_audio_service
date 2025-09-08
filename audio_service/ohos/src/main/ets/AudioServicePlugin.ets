@@ -201,13 +201,11 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
   }
 
   onSkipToNext() {
-    // 不再使用原生层随机播放逻辑，直接通知Flutter层处理
-    this.clientMethodChannel?.invokeMethod('onSkipToNext', new Map<string, object>());
+    this.invokeMethod('skipToNext', null);
   }
 
-  onSkipToPrevious() {
-    // 不再使用原生层随机播放逻辑，直接通知Flutter层处理  
-    this.clientMethodChannel?.invokeMethod('onSkipToPrevious', new Map<string, object>());
+  onSkipToPrevious() { 
+    this.invokeMethod('skipToPrevious', null);
   }
 
   onFastForward() {
