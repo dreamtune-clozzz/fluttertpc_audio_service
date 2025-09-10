@@ -51,6 +51,7 @@ export default class AudioService {
 
   setQueueItems(queue: Map<Any, Any>) {
     try {
+      const tempItems: avSession.AVQueueItem[] = []
       queue.forEach((data: Map<string, Any>, key: number) => {
         let id: string = data.get('id')
         let title: string = data.get('title')
@@ -65,21 +66,37 @@ export default class AudioService {
         let displayDescription: string = data.get('displayDescription')
         let rating: string = data.get('rating')
         let extras: Any = data.get('extras')
-        this.queueItems.push({
+        const description: avSession.AVMediaDescription = {
+          assetId: id
+        }
+        if(title){
+          description.title = title
+        }
+        if(album){
+          description.albumTitle = album
+        }
+        if(artist){
+          description.artist = artist
+        }
+        if(genre){
+          description.displayTags = genre
+        }
+        if(duration){
+          description.duration = duration
+        }
+        if(artUri){
+          description.mediaUri = artUri
+        }
+        if (extras){
+          description.extras = extras
+        }
+        tempItems.push({
           itemId: key,
-          description: {
-            assetId: id,
-            title: title,
-            albumTitle: album,
-            artist: artist,
-            displayTags: genre,
-            duration: duration,
-            mediaUri: artUri,
-            extras: extras
-          }
+          description: description
         })
       })
-      this.session?.setAVQueueItems(this.queueItems)
+      this.session?.setAVQueueItems(tempItems);
+      this.queueItems = tempItems;
     } catch (e) {
       Log.e(TAG, "AudioService setQueueItems catch " + JSON.stringify(e));
     }
