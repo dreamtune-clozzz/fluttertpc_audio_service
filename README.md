@@ -21,7 +21,7 @@
 dependencies:
   audio_service:
     git:
-      url: https://gitcode.com/openharmony-sig/fluttertpc_audio_service.git
+      url: https://gitcode.com/CPF-Flutter/fluttertpc_audio_service.git
       path: audio_service
       ref: br_v0.18.18_ohos
 ```
@@ -143,4 +143,4 @@ flutter pub get
 
 ## 6. 开源协议
 
-本项目基于 [The MIT License (MIT)](https://gitcode.com/openharmony-sig/fluttertpc_audio_service/blob/br_v0.18.18_ohos/audio_service/LICENSE) ，请自由地享受和参与开源。
+本项目基于 [The MIT License (MIT)](https://gitcode.com/CPF-Flutter/fluttertpc_audio_service/blob/br_v0.18.18_ohos/audio_service/LICENSE) ，请自由地享受和参与开源。
