@@ -11,11 +11,11 @@ dependencies:
 
   audio_session:
     git:
-      url: "https://gitcode.com/openharmony-sig/flutter_audio_session.git"
+      url: "https://gitcode.com/CPF-Flutter/flutter_audio_session.git"
       ref: "br_v0.2.2_ohos"
   audioplayers:
     git:
-      url: "https://gitcode.com/openharmony-sig/flutter_audioplayers.git"
+      url: "https://gitcode.com/CPF-Flutter/flutter_audioplayers.git"
       path: "packages/audioplayers"
   video_player:
     git:
@@ -23,7 +23,7 @@ dependencies:
       path: "packages/video_player/video_player"
   just_audio:
     git:
-      url: "https://gitcode.com/openharmony-sig/fluttertpc_just_audio.git"
+      url: "https://gitcode.com/CPF-Flutter/fluttertpc_just_audio.git"
       path: "just_audio/"
       ref: "br_v0.10.4_ohos"
   flutter_tts: ^3.8.3
@@ -43,7 +43,7 @@ dependency_overrides:
      path: packages/path_provider/path_provider
   sqflite:
    git:
-     url: https://gitcode.com/openharmony-sig/flutter_sqflite.git
+     url: https://gitcode.com/CPF-Flutter/flutter_sqflite.git
      path: sqflite
 
 dev_dependencies:
