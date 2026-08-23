@@ -40,6 +40,8 @@ export default class AudioService {
   private mediaType: avSession.AVSessionType = 'audio'
   private desktopLyricEnabled = false
   private desktopLyricSupported: boolean | null = null
+  private sessionCreation: Promise<void> | null = null
+  private sessionGeneration = 0
 
   // 在类属性声明部分添加
   private shuffleMode: number = 0; // 0: 正常模式, 1: 随机模式
@@ -256,15 +258,47 @@ export default class AudioService {
 
   // 创建session
   async createSession() {
+    if (this.session !== null) {
+      return
+    }
+    if (this.sessionCreation !== null) {
+      await this.sessionCreation
+      return
+    }
+
+    const generation = this.sessionGeneration
+    this.sessionCreation = this.createSessionForGeneration(generation)
     try {
-      this.session = await avSession.createAVSession(this.ability.context, 'SESSION_NAME', this.mediaType);
-      await this.session.setAVMetadata(this.avMetadata)
-      await this.session.activate()
+      await this.sessionCreation
+    } finally {
+      this.sessionCreation = null
+    }
+  }
+
+  private async createSessionForGeneration(generation: number): Promise<void> {
+    let createdSession: avSession.AVSession | null = null
+    try {
+      createdSession = await avSession.createAVSession(this.ability.context, 'SESSION_NAME', this.mediaType)
+      await createdSession.setAVMetadata(this.avMetadata)
+      await createdSession.activate()
+      if (generation !== this.sessionGeneration) {
+        await createdSession.deactivate()
+        await createdSession.destroy()
+        return
+      }
       //监听事件
-      this.setListenerForMesFromController(this.session)
-      Log.i(TAG, `session create done : sessionId : ${this.session.sessionId}`);
+      this.setListenerForMesFromController(createdSession)
+      this.session = createdSession
+      Log.i(TAG, `session create done : sessionId : ${createdSession.sessionId}`)
     } catch (e) {
-      Log.i(TAG, "createSession err " + JSON.stringify(e));
+      Log.i(TAG, "createSession err " + JSON.stringify(e))
+      if (createdSession !== null && this.session !== createdSession) {
+        try {
+          await createdSession.destroy()
+        } catch (destroyError) {
+          Log.e(TAG, "destroy failed session catch " + JSON.stringify(destroyError))
+        }
+      }
     }
   }
 
@@ -331,23 +365,48 @@ export default class AudioService {
   }
 
   async release() {
-    try {
-      if (this.session !== null && deviceInfo.sdkApiVersion >= 23 && this.desktopLyricEnabled) {
-        try {
-          await this.session.setDesktopLyricVisible(false)
-          await this.session.enableDesktopLyric(false)
-        } catch (e) {
-          Log.e(TAG, 'hide desktop lyric during release catch ' + JSON.stringify(e))
-        }
+    this.sessionGeneration++
+    const pendingCreation = this.sessionCreation
+    const currentSession = this.session
+    this.session = null
+    const shouldDisableDesktopLyric = this.desktopLyricEnabled
+    this.desktopLyricEnabled = false
+    this.desktopLyricSupported = null
+
+    if (pendingCreation !== null) {
+      try {
+        await pendingCreation
+      } catch (e) {
+        Log.e(TAG, 'wait for session creation during release catch ' + JSON.stringify(e))
       }
-      this.desktopLyricEnabled = false
-      this.desktopLyricSupported = null
-      await this.session?.deactivate()
-      await this.session?.destroy()
-      this.session = null
+    }
+
+    if (currentSession !== null && deviceInfo.sdkApiVersion >= 23 && shouldDisableDesktopLyric) {
+      try {
+        await currentSession.setDesktopLyricVisible(false)
+        await currentSession.enableDesktopLyric(false)
+      } catch (e) {
+        Log.e(TAG, 'hide desktop lyric during release catch ' + JSON.stringify(e))
+      }
+    }
+
+    if (currentSession !== null) {
+      try {
+        await currentSession.deactivate()
+      } catch (e) {
+        Log.e(TAG, 'deactivate session during release catch ' + JSON.stringify(e))
+      }
+      try {
+        await currentSession.destroy()
+      } catch (e) {
+        Log.e(TAG, 'destroy session during release catch ' + JSON.stringify(e))
+      }
+    }
+
+    try {
       await this.stopContinuousTask()
     } catch (e) {
-      Log.e(TAG, "sessionCallback play catch " + JSON.stringify(e));
+      Log.e(TAG, "stop continuous task during release catch " + JSON.stringify(e))
     }
   }
 

@@ -159,9 +159,18 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
         result.success(null)
         break
       case 'stopService':
-        audioService?.release()
+        const serviceToStop = audioService
         audioService = null
-        result.success(null)
+        if (serviceToStop == null) {
+          result.success(null)
+          break
+        }
+        serviceToStop.release().then(() => {
+          result.success(null)
+        }).catch((e: Error) => {
+          Log.e(TAG, 'stopService release catch : ' + JSON.stringify(e))
+          result.success(null)
+        })
         break
       case 'getCapabilities':
         if (audioService == null) {
