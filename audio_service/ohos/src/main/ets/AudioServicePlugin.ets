@@ -34,6 +34,7 @@ const TAG: string = "AudioServicePlugin";
 
 const CHANNEL_CLIENT = "com.ryanheise.audio_service.client.methods";
 const CHANNEL_HANDLER = "com.ryanheise.audio_service.handler.methods";
+const CHANNEL_OHOS_LYRIC = "com.kikoeru.audio_service/ohos_lyric";
 
 let audioService: AudioService | null = null
 
@@ -57,7 +58,10 @@ export default class AudioServicePlugin implements FlutterPlugin, AbilityAware {
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
     this.flutterPluginBinding = null;
+    this.audioServiceHandle?.dispose()
+    this.audioServiceHandle = null
     audioService?.release()
+    audioService = null
   }
 
   onAttachedToAbility(binding: AbilityPluginBinding): void {
@@ -71,7 +75,11 @@ export default class AudioServicePlugin implements FlutterPlugin, AbilityAware {
   }
 
   onDetachedFromAbility(): void {
-    throw new Error('Method not implemented.');
+    this.abilityPluginBinding = null;
+    this.audioServiceHandle?.dispose()
+    this.audioServiceHandle = null
+    audioService?.release()
+    audioService = null
   }
 }
 
@@ -80,6 +88,7 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
   private messenger: BinaryMessenger;
   private clientMethodChannel: MethodChannel;
   private handleMethodChannel: MethodChannel;
+  private lyricMethodChannel: MethodChannel;
   private abilityPluginBinding: AbilityPluginBinding;
 
   constructor(messenger: BinaryMessenger, context: Context, abilityPluginBinding: AbilityPluginBinding) {
@@ -90,6 +99,14 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
     this.clientMethodChannel.setMethodCallHandler(this)
     this.handleMethodChannel = new MethodChannel(this.messenger, CHANNEL_HANDLER)
     this.handleMethodChannel.setMethodCallHandler(this)
+    this.lyricMethodChannel = new MethodChannel(this.messenger, CHANNEL_OHOS_LYRIC)
+    this.lyricMethodChannel.setMethodCallHandler(this)
+  }
+
+  dispose(): void {
+    this.clientMethodChannel.setMethodCallHandler(null)
+    this.handleMethodChannel.setMethodCallHandler(null)
+    this.lyricMethodChannel.setMethodCallHandler(null)
   }
 
   onMethodCall(call: MethodCall, result: MethodResult): void {
@@ -143,7 +160,53 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
         break
       case 'stopService':
         audioService?.release()
+        audioService = null
         result.success(null)
+        break
+      case 'getCapabilities':
+        if (audioService == null) {
+          const capabilities = new Map<string, boolean>()
+          capabilities.set('metadataLyric', false)
+          capabilities.set('desktopLyric', false)
+          result.success(capabilities)
+          break
+        }
+        audioService.getLyricCapabilities().then((capabilities) => {
+          result.success(capabilities)
+        }).catch((e: Error) => {
+          Log.e(TAG, 'getCapabilities catch : ' + JSON.stringify(e))
+          const capabilities = new Map<string, boolean>()
+          capabilities.set('metadataLyric', false)
+          capabilities.set('desktopLyric', false)
+          result.success(capabilities)
+        })
+        break
+      case 'setLyricContent':
+        if (audioService == null) {
+          result.success(false)
+          break
+        }
+        const lyric: string = call.argument('lyric') as string || ''
+        const singleLyricText: string = call.argument('singleLyricText') as string || ''
+        audioService.setLyricContent(lyric, singleLyricText).then((success) => {
+          result.success(success)
+        }).catch((e: Error) => {
+          Log.e(TAG, 'setLyricContent catch : ' + JSON.stringify(e))
+          result.success(false)
+        })
+        break
+      case 'setDesktopLyricVisible':
+        if (audioService == null) {
+          result.success(false)
+          break
+        }
+        const visible: boolean = call.argument('visible') as boolean || false
+        audioService.setDesktopLyricVisible(visible).then((success) => {
+          result.success(success)
+        }).catch((e: Error) => {
+          Log.e(TAG, 'setDesktopLyricVisible catch : ' + JSON.stringify(e))
+          result.success(false)
+        })
         break
       case 'setShuffleMode':
         try {

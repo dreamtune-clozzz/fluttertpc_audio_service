@@ -21,6 +21,7 @@ import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { SessionParameter, AudioProcessingState } from './AudioProcessingState';
 import { JSON } from '@kit.ArkTS';
 import { audio } from '@kit.AudioKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 
 const TAG: string = "AudioService";
 
@@ -37,6 +38,8 @@ export default class AudioService {
   private queueItems: avSession.AVQueueItem[] = []
   private fastForwardInterval: avSession.SkipIntervals = avSession.SkipIntervals.SECONDS_10
   private mediaType: avSession.AVSessionType = 'audio'
+  private desktopLyricEnabled = false
+  private desktopLyricSupported: boolean | null = null
 
   // 在类属性声明部分添加
   private shuffleMode: number = 0; // 0: 正常模式, 1: 随机模式
@@ -141,7 +144,13 @@ export default class AudioService {
           this.avMetadata.previousAssetId = this.queueItems[index-1].description?.assetId
         }
       }
-      this.avMetadata.assetId = mediaItem.get('id')
+      const nextAssetId: string = mediaItem.get('id')
+      if (this.avMetadata.assetId !== nextAssetId) {
+        // Never expose the previous track's lyric while the next lyric loads.
+        this.avMetadata.lyric = ''
+        this.avMetadata.singleLyricText = ''
+      }
+      this.avMetadata.assetId = nextAssetId
       this.avMetadata.title = mediaItem.get('title')
       this.avMetadata.mediaImage = mediaItem.get('artUri')
       this.avMetadata.artist = mediaItem.get('artist')
@@ -259,12 +268,84 @@ export default class AudioService {
     }
   }
 
-  release() {
+  async getLyricCapabilities(): Promise<Map<string, boolean>> {
+    const capabilities = new Map<string, boolean>()
+    const metadataLyric = this.session !== null
+    capabilities.set('metadataLyric', metadataLyric)
+    capabilities.set('desktopLyric', false)
+    if (!metadataLyric || deviceInfo.sdkApiVersion < 23) {
+      return capabilities
+    }
+
     try {
-      this.session?.deactivate()
-      this.session?.destroy()
+      capabilities.set('desktopLyric', await this.getDesktopLyricSupported())
+    } catch (e) {
+      Log.e(TAG, 'getLyricCapabilities catch ' + JSON.stringify(e))
+    }
+    return capabilities
+  }
+
+  async setLyricContent(lyric: string, singleLyricText: string): Promise<boolean> {
+    if (this.session === null) {
+      return false
+    }
+
+    try {
+      this.avMetadata.lyric = lyric
+      this.avMetadata.singleLyricText = singleLyricText
+      await this.session.setAVMetadata(this.avMetadata)
+      return true
+    } catch (e) {
+      Log.e(TAG, 'setLyricContent catch ' + JSON.stringify(e))
+      return false
+    }
+  }
+
+  async setDesktopLyricVisible(visible: boolean): Promise<boolean> {
+    if (this.session === null || deviceInfo.sdkApiVersion < 23) {
+      return false
+    }
+
+    try {
+      if (!await this.getDesktopLyricSupported()) {
+        return false
+      }
+      if (visible && !this.desktopLyricEnabled) {
+        await this.session.enableDesktopLyric(true)
+        this.desktopLyricEnabled = true
+      }
+      await this.session.setDesktopLyricVisible(visible)
+      return true
+    } catch (e) {
+      Log.e(TAG, 'setDesktopLyricVisible catch ' + JSON.stringify(e))
+      return false
+    }
+  }
+
+  private async getDesktopLyricSupported(): Promise<boolean> {
+    if (this.desktopLyricSupported !== null) {
+      return this.desktopLyricSupported
+    }
+    this.desktopLyricSupported = await avSession.isDesktopLyricSupported()
+    return this.desktopLyricSupported
+  }
+
+  async release() {
+    try {
+      if (this.session !== null && deviceInfo.sdkApiVersion >= 23 && this.desktopLyricEnabled) {
+        try {
+          await this.session.setDesktopLyricVisible(false)
+          await this.session.enableDesktopLyric(false)
+        } catch (e) {
+          Log.e(TAG, 'hide desktop lyric during release catch ' + JSON.stringify(e))
+        }
+      }
+      this.desktopLyricEnabled = false
+      this.desktopLyricSupported = null
+      await this.session?.deactivate()
+      await this.session?.destroy()
       this.session = null
-      this.stopContinuousTask()
+      await this.stopContinuousTask()
     } catch (e) {
       Log.e(TAG, "sessionCallback play catch " + JSON.stringify(e));
     }
