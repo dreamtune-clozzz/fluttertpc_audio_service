@@ -186,7 +186,7 @@ export default class AudioService {
   private async drainPlaybackStates(): Promise<void> {
     try {
       while (this.pendingPlaybackState !== null) {
-        const nextState = this.pendingPlaybackState
+        const nextState: Map<string, Any> = this.pendingPlaybackState
         this.pendingPlaybackState = null
         await this.applyAVPlaybackState(nextState)
       }
