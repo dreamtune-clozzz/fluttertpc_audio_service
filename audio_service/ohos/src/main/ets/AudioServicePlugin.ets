@@ -120,6 +120,9 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
           if (audioService == null) {
             audioService = new AudioService(this.context, this.abilityPluginBinding.getAbility())
             audioService.setSessionCallback(this.sessionCallback.bind(this))
+            audioService.setDesktopLyricVisibilityCallback(
+              this.desktopLyricVisibilityCallback.bind(this)
+            )
           }
           audioService.setFastForwardInterval(fastForwardInterval)
         } catch (e) {
@@ -244,6 +247,10 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
 
   invokeMethod(method: string, arg: Any): void {
     this.handleMethodChannel.invokeMethod(method, arg)
+  }
+
+  desktopLyricVisibilityCallback(visible: boolean): void {
+    this.lyricMethodChannel.invokeMethod('onDesktopLyricVisibilityChanged', visible)
   }
 
   sessionCallback(sessionParameter: SessionParameter) {

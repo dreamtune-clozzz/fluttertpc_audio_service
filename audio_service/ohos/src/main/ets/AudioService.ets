@@ -31,6 +31,12 @@ export default class AudioService {
   private ability: UIAbility
   private session: avSession.AVSession | null = null
   private sessionCallback: Callback<SessionParameter> | null = null
+  private desktopLyricVisibilityCallback: Callback<boolean> | null = null
+  private desktopLyricVisibilityListener: Callback<boolean> = (visible: boolean): void => {
+    if (this.desktopLyricVisibilityCallback !== null) {
+      this.desktopLyricVisibilityCallback(visible)
+    }
+  }
   private avMetadata: avSession.AVMetadata = {
     assetId: '0'
   }
@@ -122,6 +128,10 @@ export default class AudioService {
 
   setSessionCallback(sessionCallback: Callback<SessionParameter>) {
     this.sessionCallback = sessionCallback
+  }
+
+  setDesktopLyricVisibilityCallback(callback: Callback<boolean>) {
+    this.desktopLyricVisibilityCallback = callback
   }
 
   async setMediaItem(mediaItem: Map<string, Any>) {
@@ -355,6 +365,13 @@ export default class AudioService {
       }
       //监听事件
       this.setListenerForMesFromController(createdSession)
+      if (deviceInfo.sdkApiVersion >= 23) {
+        try {
+          createdSession.onDesktopLyricVisibilityChanged(this.desktopLyricVisibilityListener)
+        } catch (e) {
+          Log.e(TAG, 'register desktop lyric listener catch ' + JSON.stringify(e))
+        }
+      }
       this.session = createdSession
       Log.i(TAG, `session create done : sessionId : ${createdSession.sessionId}`)
     } catch (e) {
@@ -470,6 +487,14 @@ export default class AudioService {
     this.desktopLyricEnabled = false
     this.desktopLyricSupported = null
 
+    if (currentSession !== null && deviceInfo.sdkApiVersion >= 23) {
+      try {
+        currentSession.offDesktopLyricVisibilityChanged(this.desktopLyricVisibilityListener)
+      } catch (e) {
+        Log.e(TAG, 'remove desktop lyric listener during release catch ' + JSON.stringify(e))
+      }
+    }
+
     if (currentSession !== null && deviceInfo.sdkApiVersion >= 23 && shouldDisableDesktopLyric) {
       try {
         await currentSession.setDesktopLyricVisible(false)
@@ -478,6 +503,7 @@ export default class AudioService {
         Log.e(TAG, 'hide desktop lyric during release catch ' + JSON.stringify(e))
       }
     }
+    this.desktopLyricVisibilityCallback = null
 
     if (currentSession !== null) {
       try {
