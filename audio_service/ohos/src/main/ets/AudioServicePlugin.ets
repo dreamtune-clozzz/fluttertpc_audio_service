@@ -130,11 +130,20 @@ class AudioServiceHandle implements MethodCallHandler, ServiceListener {
       case 'setState':
         try {
           let state: Map<string, Any> = call.argument("state")
-          audioService?.setAVPlaybackState(state)
+          if (audioService == null) {
+            result.success(null)
+            break
+          }
+          audioService.setAVPlaybackState(state).then(() => {
+            result.success(null)
+          }).catch((e: Error) => {
+            Log.e(TAG, 'setState catch : ' + JSON.stringify(e))
+            result.success(null)
+          })
         } catch (e) {
           Log.e(TAG, "onMethodCall setState catch : " + JSON.stringify(e));
+          result.success(null)
         }
-        result.success(null)
         break
       case 'setQueue':
         let queue: Map<Any, Any> = call.argument("queue")

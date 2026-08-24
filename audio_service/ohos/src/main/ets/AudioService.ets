@@ -42,6 +42,10 @@ export default class AudioService {
   private desktopLyricSupported: boolean | null = null
   private sessionCreation: Promise<void> | null = null
   private sessionGeneration = 0
+  private pendingPlaybackState: Map<string, Any> | null = null
+  private playbackStateDrain: Promise<void> | null = null
+  private continuousTaskStart: Promise<boolean> | null = null
+  private released = false
 
   // 在类属性声明部分添加
   private shuffleMode: number = 0; // 0: 正常模式, 1: 随机模式
@@ -168,18 +172,42 @@ export default class AudioService {
     }
   }
 
-  async setAVPlaybackState(mediaItem: Map<string, Any>) {
+  async setAVPlaybackState(mediaItem: Map<string, Any>): Promise<void> {
+    if (this.released) {
+      return
+    }
+    this.pendingPlaybackState = mediaItem
+    if (this.playbackStateDrain === null) {
+      this.playbackStateDrain = this.drainPlaybackStates()
+    }
+    await this.playbackStateDrain
+  }
+
+  private async drainPlaybackStates(): Promise<void> {
+    try {
+      while (this.pendingPlaybackState !== null) {
+        const nextState = this.pendingPlaybackState
+        this.pendingPlaybackState = null
+        await this.applyAVPlaybackState(nextState)
+      }
+    } finally {
+      this.playbackStateDrain = null
+      if (this.pendingPlaybackState !== null) {
+        this.playbackStateDrain = this.drainPlaybackStates()
+      }
+    }
+  }
+
+  private async applyAVPlaybackState(mediaItem: Map<string, Any>): Promise<void> {
     Log.i(TAG, `aVPlaybackState mediaItem JSON  : ${JSON.stringify(Array.from(mediaItem))}`);
     let aVPlaybackState: avSession.AVPlaybackState = {}
     try {
       let playing: boolean = mediaItem.get('playing')
       if (playing) {
         aVPlaybackState.state = avSession.PlaybackState.PLAYBACK_STATE_PLAY
-        this.startContinuousTask()
         //播放完成初始化进度条
       } else {
         aVPlaybackState.state = avSession.PlaybackState.PLAYBACK_STATE_PAUSE
-        this.stopContinuousTask()
       }
 
       let updatePosition = mediaItem.get('updatePosition') as number;
@@ -206,21 +234,42 @@ export default class AudioService {
       if (this.session == null && playing) {
         await this.createSession();
       }
+      if (playing && this.session === null) {
+        Log.e(TAG, 'Skip playback-state update because AVSession creation failed')
+        return
+      }
       Log.w(TAG, `aVPlaybackState  : ${JSON.stringify(aVPlaybackState)}`);
-      this.session?.setAVPlaybackState(aVPlaybackState)
+      await this.session?.setAVPlaybackState(aVPlaybackState)
       await this.session?.activate()
+      if (playing) {
+        await this.startContinuousTask()
+      } else {
+        await this.stopContinuousTask()
+      }
     } catch (e) {
       Log.e(TAG, "AudioService setAVPlaybackState catch " + JSON.stringify(e));
     }
 
   }
 
-  async startContinuousTask() {
+  async startContinuousTask(): Promise<boolean> {
     Log.d(TAG, `startContinuousTask`);
     if (this.isStartContinuousTask) {
-      return;
+      return true
     }
-    this.isStartContinuousTask = true;
+    if (this.continuousTaskStart !== null) {
+      return await this.continuousTaskStart
+    }
+
+    this.continuousTaskStart = this.startContinuousTaskInternal()
+    try {
+      return await this.continuousTaskStart
+    } finally {
+      this.continuousTaskStart = null
+    }
+  }
+
+  private async startContinuousTaskInternal(): Promise<boolean> {
     let context = this.ability.context;
     let wantAgentInfo: wantAgent.WantAgentInfo = {
       wants: [
@@ -233,31 +282,49 @@ export default class AudioService {
       requestCode: 0,
       wantAgentFlags: [wantAgent.WantAgentFlags.UPDATE_PRESENT_FLAG]
     };
-    wantAgent.getWantAgent(wantAgentInfo).then((wantAgentObj: WantAgent) => {
-      backgroundTaskManager.startBackgroundRunning(context, backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
-        wantAgentObj).then(() => {
-        Log.d(TAG, `Succeeded in operationing startBackgroundRunning.`);
-      }).catch((err: BusinessError) => {
-        Log.e(TAG, `Failed to operation startBackgroundRunning. Code is ${err.code}, message is ${err.message}`);
-      });
-    });
+    try {
+      const wantAgentObj: WantAgent = await wantAgent.getWantAgent(wantAgentInfo)
+      await backgroundTaskManager.startBackgroundRunning(
+        context,
+        backgroundTaskManager.BackgroundMode.AUDIO_PLAYBACK,
+        wantAgentObj
+      )
+      this.isStartContinuousTask = true
+      Log.d(TAG, `Succeeded in operationing startBackgroundRunning.`)
+      return true
+    } catch (e) {
+      const err = e as BusinessError
+      this.isStartContinuousTask = false
+      Log.e(TAG, `Failed to operation startBackgroundRunning. Code is ${err.code}, message is ${err.message}`)
+      return false
+    }
   }
 
-  async stopContinuousTask() {
+  async stopContinuousTask(): Promise<boolean> {
     Log.d(TAG, `stopContinuousTask`);
-    if (!this.isStartContinuousTask) {
-      return;
+    if (this.continuousTaskStart !== null) {
+      await this.continuousTaskStart
     }
-    this.isStartContinuousTask = false;
-    backgroundTaskManager.stopBackgroundRunning(this.ability.context).then(() => {
-      Log.d(TAG, `Succeeded in operationing stopBackgroundRunning.`);
-    }).catch((err: BusinessError) => {
-      Log.e(TAG, `Failed to operation stopBackgroundRunning. Code is ${err.code}, message is ${err.message}`);
-    });
+    if (!this.isStartContinuousTask) {
+      return true
+    }
+    try {
+      await backgroundTaskManager.stopBackgroundRunning(this.ability.context)
+      this.isStartContinuousTask = false
+      Log.d(TAG, `Succeeded in operationing stopBackgroundRunning.`)
+      return true
+    } catch (e) {
+      const err = e as BusinessError
+      Log.e(TAG, `Failed to operation stopBackgroundRunning. Code is ${err.code}, message is ${err.message}`)
+      return false
+    }
   }
 
   // 创建session
   async createSession() {
+    if (this.released) {
+      return
+    }
     if (this.session !== null) {
       return
     }
@@ -304,10 +371,9 @@ export default class AudioService {
 
   async getLyricCapabilities(): Promise<Map<string, boolean>> {
     const capabilities = new Map<string, boolean>()
-    const metadataLyric = this.session !== null
-    capabilities.set('metadataLyric', metadataLyric)
+    capabilities.set('metadataLyric', !this.released)
     capabilities.set('desktopLyric', false)
-    if (!metadataLyric || deviceInfo.sdkApiVersion < 23) {
+    if (this.released || deviceInfo.sdkApiVersion < 23) {
       return capabilities
     }
 
@@ -320,6 +386,12 @@ export default class AudioService {
   }
 
   async setLyricContent(lyric: string, singleLyricText: string): Promise<boolean> {
+    if (this.released) {
+      return false
+    }
+    if (this.session === null) {
+      await this.createSession()
+    }
     if (this.session === null) {
       return false
     }
@@ -336,13 +408,19 @@ export default class AudioService {
   }
 
   async setDesktopLyricVisible(visible: boolean): Promise<boolean> {
-    if (this.session === null || deviceInfo.sdkApiVersion < 23) {
+    if (this.released || deviceInfo.sdkApiVersion < 23) {
       return false
     }
 
     try {
       if (!await this.getDesktopLyricSupported()) {
         return false
+      }
+      if (this.session === null && visible) {
+        await this.createSession()
+      }
+      if (this.session === null) {
+        return !visible
       }
       if (visible && !this.desktopLyricEnabled) {
         await this.session.enableDesktopLyric(true)
@@ -365,14 +443,19 @@ export default class AudioService {
   }
 
   async release() {
+    this.released = true
     this.sessionGeneration++
-    const pendingCreation = this.sessionCreation
-    const currentSession = this.session
-    this.session = null
-    const shouldDisableDesktopLyric = this.desktopLyricEnabled
-    this.desktopLyricEnabled = false
-    this.desktopLyricSupported = null
+    this.pendingPlaybackState = null
+    const pendingPlaybackDrain = this.playbackStateDrain
+    if (pendingPlaybackDrain !== null) {
+      try {
+        await pendingPlaybackDrain
+      } catch (e) {
+        Log.e(TAG, 'wait for playback-state drain during release catch ' + JSON.stringify(e))
+      }
+    }
 
+    const pendingCreation = this.sessionCreation
     if (pendingCreation !== null) {
       try {
         await pendingCreation
@@ -380,6 +463,12 @@ export default class AudioService {
         Log.e(TAG, 'wait for session creation during release catch ' + JSON.stringify(e))
       }
     }
+
+    const currentSession = this.session
+    this.session = null
+    const shouldDisableDesktopLyric = this.desktopLyricEnabled
+    this.desktopLyricEnabled = false
+    this.desktopLyricSupported = null
 
     if (currentSession !== null && deviceInfo.sdkApiVersion >= 23 && shouldDisableDesktopLyric) {
       try {
