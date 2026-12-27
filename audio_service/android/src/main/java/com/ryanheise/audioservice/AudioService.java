@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.support.v4.media.MediaBrowserCompat;
 import android.support.v4.media.MediaDescriptionCompat;
 import android.support.v4.media.MediaMetadataCompat;
@@ -284,6 +285,23 @@ public class AudioService extends MediaBrowserServiceCompat {
     private int shuffleMode;
     private boolean notificationCreated;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    // Android's NotificationManagerService rate-limits notification updates per package
+    // (~10 per second) and silently sheds excess updates. Rapid play/pause toggles used to
+    // generate a burst of notify() calls (including a duplicate update right after
+    // startForeground()), and when the final pause update was shed the notification kept
+    // showing the stale Pause action. Route updates through a single throttle/coalescer and
+    // always post the settled final state once the burst goes quiet.
+    private static final long NOTIFICATION_MIN_INTERVAL_MS = 300L;
+    private static final long NOTIFICATION_SETTLE_DELAY_MS = 450L;
+    private long lastNotificationPostTime = 0L;
+    private long lastNotificationRequestTime = 0L;
+    private boolean notificationUpdatePending = false;
+    private final Runnable notificationUpdateRunnable = new Runnable() {
+        @Override
+        public void run() {
+            flushNotificationUpdate();
+        }
+    };
     private VolumeProviderCompat volumeProvider;
 
     public AudioProcessingState getProcessingState() {
@@ -559,8 +577,10 @@ public class AudioService extends MediaBrowserServiceCompat {
         mediaSession.setShuffleMode(shuffleMode);
         mediaSession.setCaptioningEnabled(captioningEnabled);
 
+        boolean foregroundPostedNotification = false;
         if (!wasPlaying && playing) {
             enterPlayingState();
+            foregroundPostedNotification = true;
         } else if (wasPlaying && !playing) {
             exitPlayingState();
         }
@@ -569,7 +589,13 @@ public class AudioService extends MediaBrowserServiceCompat {
             // TODO: Handle completed state as well?
             stop();
         } else if (processingState != AudioProcessingState.idle && (notificationChanged || wasPlaying != playing)) {
-            updateNotification();
+            if (foregroundPostedNotification) {
+                // startForeground() just posted the latest notification; schedule a settled
+                // confirmation so a shed update can never leave a stale action icon.
+                scheduleNotificationUpdate(true);
+            } else {
+                scheduleNotificationUpdate(false);
+            }
         }
     }
 
@@ -687,6 +713,13 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     public void handleNotificationAction(long action) {
         if (listener == null || mediaSessionCallback == null) return;
+        boolean staleAction = (action == PlaybackStateCompat.ACTION_PAUSE && !playing)
+                || (action == PlaybackStateCompat.ACTION_PLAY && playing);
+        if (staleAction) {
+            // The notification showed an action that disagrees with the current state;
+            // re-post so a dropped update cannot leave the icon stuck.
+            scheduleNotificationUpdate(false);
+        }
         if (action == PlaybackStateCompat.ACTION_PLAY) {
             mediaSessionCallback.onPlay();
         } else if (action == PlaybackStateCompat.ACTION_PAUSE) {
@@ -720,9 +753,44 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
     }
 
+    private void scheduleNotificationUpdate(boolean settleOnly) {
+        long now = SystemClock.elapsedRealtime();
+        lastNotificationRequestTime = now;
+        notificationUpdatePending = true;
+        handler.removeCallbacks(notificationUpdateRunnable);
+        long sinceLastPost = now - lastNotificationPostTime;
+        long delay;
+        if (settleOnly) {
+            delay = Math.max(NOTIFICATION_SETTLE_DELAY_MS, NOTIFICATION_MIN_INTERVAL_MS - sinceLastPost);
+        } else {
+            delay = Math.max(0L, NOTIFICATION_MIN_INTERVAL_MS - sinceLastPost);
+        }
+        handler.postDelayed(notificationUpdateRunnable, delay);
+    }
+
+    private void flushNotificationUpdate() {
+        long now = SystemClock.elapsedRealtime();
+        if (!notificationUpdatePending) return;
+        long sinceLastPost = now - lastNotificationPostTime;
+        if (sinceLastPost < NOTIFICATION_MIN_INTERVAL_MS) {
+            handler.postDelayed(notificationUpdateRunnable, NOTIFICATION_MIN_INTERVAL_MS - sinceLastPost);
+            return;
+        }
+        notificationUpdatePending = false;
+        updateNotification();
+        long sinceRequest = SystemClock.elapsedRealtime() - lastNotificationRequestTime;
+        if (sinceRequest < NOTIFICATION_SETTLE_DELAY_MS) {
+            // Burst is still in progress; post the final settled state again after a quiet
+            // gap in case an update above was shed by the system.
+            notificationUpdatePending = true;
+            handler.postDelayed(notificationUpdateRunnable, NOTIFICATION_SETTLE_DELAY_MS - sinceRequest);
+        }
+    }
+
     private void updateNotification() {
         if (notificationCreated) {
             getNotificationManager().notify(NOTIFICATION_ID, buildNotification());
+            lastNotificationPostTime = SystemClock.elapsedRealtime();
         }
     }
 
@@ -750,6 +818,10 @@ public class AudioService extends MediaBrowserServiceCompat {
     private void internalStartForeground() {
         startForeground(NOTIFICATION_ID, buildNotification());
         notificationCreated = true;
+        lastNotificationPostTime = SystemClock.elapsedRealtime();
+        // startForeground() just posted the latest state; drop any pending stale update.
+        handler.removeCallbacks(notificationUpdateRunnable);
+        notificationUpdatePending = false;
     }
 
     private void acquireWakeLock() {
@@ -826,8 +898,7 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
         this.mediaMetadata = mediaMetadata;
         mediaSession.setMetadata(mediaMetadata);
-        handler.removeCallbacksAndMessages(null);
-        handler.post(this::updateNotification);
+        handler.post(() -> scheduleNotificationUpdate(false));
     }
 
     private MediaMetadataCompat putArtToMetadata(MediaMetadataCompat mediaMetadata) {
